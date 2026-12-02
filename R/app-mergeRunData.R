@@ -108,50 +108,10 @@ ezMethodMergeRunData <- function(input = NA, output = NA, param = NA) {
   dataset = rbind(dataset1, dataset2)
   dataset = dataset[order(dataset[[matchCol]]), ]
   dataset = dataset[dataset[[matchCol]] %in% intersectNames, ]
-  colsToRemove <- c(
-    'Read1 [File]',
-    'Read Count',
-    'SampleConc [Characteristic]',
-    'InputAmount [Characteristic]',
-    'RIN [Characteristic]',
-    'PlatePosition [Characteristic]',
-    'LibConc_100_800bp [Characteristic]',
-    'LibraryPrepKit',
-    'PlateName [Characteristic]',
-    'barcode1',
-    'barcode2',
-    'Sample Id [B-Fabric]'
-  )
-
   if ('Order Id [B-Fabric]' %in% colnames(dataset)) {
-    if (length(unique(dataset[['Order Id [B-Fabric]']])) > 1) {
-      colsToRemove <- c(
-        colsToRemove,
-        'Order Id [B-Fabric]',
-        'Tube [Characteristic]',
-        'EnrichmentMethod'
-      )
-    }
     containerId <- unique(dataset[['Order Id [B-Fabric]']])
   }
-
-  if ('Species' %in% colnames(dataset)) {
-    if (length(unique(dataset[['Species']])) > 1) {
-      colsToRemove <- c(colsToRemove, 'Species')
-    }
-  }
-
-  uniqueDataset = unique(dataset[, -which(colnames(dataset) %in% colsToRemove)])
-  if (param[['paired']]) {
-    uniqueDataset = unique(uniqueDataset[,
-      -which(colnames(uniqueDataset) %in% c('Read2 [File]'))
-    ])
-  }
-  uniqueDataset[['Read Count']] = tapply(
-    dataset[['Read Count']],
-    dataset[[matchCol]],
-    sum
-  )
+  uniqueDataset <- merge_run_dataset_rows(dataset, matchCol, param[['paired']])
 
   ###Add Read1 Column
   uniqueDataset[['Read1 [File]']] = file.path(
@@ -243,3 +203,56 @@ EzAppMergeRunData <-
       }
     )
   )
+
+## Collapse the rows of two merged runs to one row per sample: drop the
+## run-specific columns, keep the rest via unique() and sum the read counts.
+## `dataset` must be sorted by `matchCol`.
+merge_run_dataset_rows <- function(dataset, matchCol, paired) {
+  colsToRemove <- c(
+    'Read1 [File]',
+    'Read Count',
+    'SampleConc [Characteristic]',
+    'InputAmount [Characteristic]',
+    'RIN [Characteristic]',
+    'PlatePosition [Characteristic]',
+    'LibConc_100_800bp [Characteristic]',
+    'LibraryPrepKit',
+    'LibraryPrepKit [Characteristic]',
+    'PlateName [Characteristic]',
+    'barcode1',
+    'barcode2',
+    'Sample Id [B-Fabric]'
+  )
+
+  if ('Order Id [B-Fabric]' %in% colnames(dataset)) {
+    if (length(unique(dataset[['Order Id [B-Fabric]']])) > 1) {
+      colsToRemove <- c(
+        colsToRemove,
+        'Order Id [B-Fabric]',
+        'Tube [Characteristic]',
+        'EnrichmentMethod',
+        'SequencingApplication [Characteristic]',
+        'CustomProtocol [Characteristic]'
+      )
+    }
+  }
+
+  if ('Species' %in% colnames(dataset)) {
+    if (length(unique(dataset[['Species']])) > 1) {
+      colsToRemove <- c(colsToRemove, 'Species')
+    }
+  }
+
+  uniqueDataset = unique(dataset[, -which(colnames(dataset) %in% colsToRemove)])
+  if (paired) {
+    uniqueDataset = unique(uniqueDataset[,
+      -which(colnames(uniqueDataset) %in% c('Read2 [File]'))
+    ])
+  }
+  uniqueDataset[['Read Count']] = tapply(
+    dataset[['Read Count']],
+    dataset[[matchCol]],
+    sum
+  )
+  uniqueDataset
+}
