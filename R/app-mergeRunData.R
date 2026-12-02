@@ -249,6 +249,21 @@ merge_run_dataset_rows <- function(dataset, matchCol, paired) {
       -which(colnames(uniqueDataset) %in% c('Read2 [File]'))
     ])
   }
+  if (anyDuplicated(uniqueDataset[[matchCol]]) > 0) {
+    differingCols <- Filter(
+      function(col) {
+        any(tapply(uniqueDataset[[col]], uniqueDataset[[matchCol]], function(x) {
+          length(unique(x)) > 1
+        }))
+      },
+      colnames(uniqueDataset)
+    )
+    stop(
+      'Samples still have more than one row after merging; ',
+      'these columns differ between the runs: ',
+      paste(differingCols, collapse = ', ')
+    )
+  }
   uniqueDataset[['Read Count']] = tapply(
     dataset[['Read Count']],
     dataset[[matchCol]],

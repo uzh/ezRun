@@ -73,3 +73,13 @@ test_that("order-level columns are dropped when the runs span two orders", {
     "CustomProtocol [Characteristic]"
   ) %in% colnames(out)))
 })
+
+test_that("a column that differs between runs and is not dropped stops the merge", {
+  dataset <- make_merged_runs(
+    list('LibConc_qPCR [Characteristic]' = c(1, 2, 1, 2))
+  )
+  expect_error(
+    ezRun:::merge_run_dataset_rows(dataset, "Name", paired = FALSE),
+    "LibConc_qPCR \\[Characteristic\\]"
+  )
+})
