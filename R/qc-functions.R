@@ -341,13 +341,17 @@ ezComputeBias = function(
   text(widthEffect, gcEffect, labels = ptLabels, cex = 0.8)
 
   dsty = density(gcEffect, bw = 0.05, from = -1, to = 1)
+  kit <- countDs[["LibraryPrepKit [Characteristic]"]]
+  if (is.null(kit)) {
+    kit <- countDs[["LibraryPrepKit"]]
+  }
   plot(
     dsty$y,
     dsty$x,
     type = "l",
     xlab = "density",
     ylab = "",
-    main = countDs$LibraryPrepKit[1],
+    main = kit[1],
     cex.main = 0.8
   )
 
