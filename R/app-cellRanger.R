@@ -130,6 +130,20 @@ ezMethodCellRanger <- function(input = NA, output = NA, param = NA) {
 
   #5. Execute the command
   ezSystem(cmd)
+  ## CellRanger >= 11 writes the sample's outputs to outs/per_sample_outs/<id>/;
+  ## move them back to the pre-11 names before velocyto and the BAM/CRAM steps.
+  if (flattenCellRangerPerSampleOuts(file.path(cellRangerFolder, "outs"))) {
+    ezLogMethods(
+      "Cell Ranger 11 writes per-sample outputs to outs/per_sample_outs/; they were moved to the top of the output folder under the names earlier Cell Ranger count versions used (e.g. sample_alignments.bam as possorted_genome_bam.bam)."
+    )
+    if (mergeCellRangerUnassignedAlignments(
+      file.path(cellRangerFolder, "outs"), cores = param$cores
+    )) {
+      ezLogMethods(
+        "Reads without a cell barcode, which Cell Ranger 11 writes to a separate unassigned_alignments.bam, were merged back into possorted_genome_bam.bam with samtools merge, so the alignment file holds all reads as in earlier Cell Ranger versions."
+      )
+    }
+  }
 
   #6. Optional run of VeloCyto
   if (param$runVeloCyto) {
@@ -339,6 +353,118 @@ computeBamStatsSC = function(bamFile, ram = NULL) {
   return(resultFrame)
 }
 
+
+# CellRanger 11 folded `multi` into `count`, and `count` now writes the multi
+# layout even for one non-multiplexed sample (checked on 11.0.0's bundled tiny
+# dataset, 2026-12-04): the top of outs/ keeps library-level files (config.csv,
+# qc_report.html, raw_molecule_info.h5, unassigned_alignments.bam, library
+# matrices, aggregated cell_types/<method>/all_cell_types.csv), while the
+# sample's own web_summary.html, metrics_summary.csv, BAM, Loupe file, matrices,
+# analysis/ and cell_types/<method>/cell_types.csv sit in
+# outs/per_sample_outs/<id>/, the sample_* files under new names.
+#
+# CellRangerApp's dataset columns (Report, CountMatrix, AlignmentFile),
+# velocyto run10x, the BAM->CRAM step and readCellRangerPanHuman() all read the
+# pre-11 names at the top of outs/, so move the sample's files there:
+# - the sample_* files take their pre-11 names; the sample's matrices replace the
+#   library-level ones (with one sample they hold the same cells);
+# - cell_types/ is MERGED, keeping the library aggregate next to the per-sample
+#   cell_types.csv;
+# - library-level files with no per-sample twin stay where they are.
+# Returns FALSE (and changes nothing) when there is no per_sample_outs/, i.e. for
+# CellRanger <= 10. Stops, before moving anything, unless there is exactly one
+# sample directory: CellRangerApp runs one sample, and choosing one of several
+# would silently deliver the wrong sample.
+flattenCellRangerPerSampleOuts <- function(outsDir) {
+  perSampleRoot <- file.path(outsDir, "per_sample_outs")
+  if (!dir.exists(perSampleRoot)) {
+    return(FALSE)
+  }
+  sampleDirs <- list.dirs(perSampleRoot, recursive = FALSE)
+  if (length(sampleDirs) != 1L) {
+    stop(
+      "CellRanger count: expected exactly one sample in ", perSampleRoot,
+      ", found ", length(sampleDirs), ": ",
+      paste(basename(sampleDirs), collapse = ", ")
+    )
+  }
+  sampleDir <- sampleDirs[[1]]
+  newNames <- c(
+    sample_alignments.bam = "possorted_genome_bam.bam",
+    sample_alignments.bam.bai = "possorted_genome_bam.bam.bai",
+    sample_alignments.bam.csi = "possorted_genome_bam.bam.csi",
+    sample_cloupe.cloupe = "cloupe.cloupe",
+    sample_molecule_info.h5 = "molecule_info.h5",
+    sample_filtered_feature_bc_matrix = "filtered_feature_bc_matrix",
+    sample_filtered_feature_bc_matrix.h5 = "filtered_feature_bc_matrix.h5",
+    sample_raw_feature_bc_matrix = "raw_feature_bc_matrix",
+    sample_raw_feature_bc_matrix.h5 = "raw_feature_bc_matrix.h5"
+  )
+  moveReplacing <- function(src, dest) {
+    if (file.exists(dest)) {
+      unlink(dest, recursive = TRUE)
+    }
+    if (!file.rename(src, dest)) {
+      stop("CellRanger count: could not move ", src, " to ", dest)
+    }
+  }
+  moveMerging <- function(src, dest) {
+    if (dir.exists(src) && dir.exists(dest)) {
+      for (child in list.files(src, all.files = TRUE, no.. = TRUE)) {
+        moveMerging(file.path(src, child), file.path(dest, child))
+      }
+    } else {
+      moveReplacing(src, dest)
+    }
+  }
+  for (entry in list.files(sampleDir, all.files = TRUE, no.. = TRUE)) {
+    target <- if (entry %in% names(newNames)) newNames[[entry]] else entry
+    if (entry == "cell_types") {
+      moveMerging(file.path(sampleDir, entry), file.path(outsDir, target))
+    } else {
+      moveReplacing(file.path(sampleDir, entry), file.path(outsDir, target))
+    }
+  }
+  leftover <- list.files(perSampleRoot, recursive = TRUE, all.files = TRUE)
+  if (length(leftover) > 0) {
+    stop(
+      "CellRanger count: files left in ", perSampleRoot, " after moving: ",
+      paste(leftover, collapse = ", ")
+    )
+  }
+  unlink(perSampleRoot, recursive = TRUE)
+  TRUE
+}
+
+# CellRanger 11 also splits the alignments: the sample's BAM keeps only reads
+# with a cell barcode (CB tag), and reads without one go to
+# outs/unassigned_alignments.bam. On 11.0.0's tiny dataset the two held
+# 437,023 + 24,060 = 461,083 reads, exactly the reads of 10.1.0's
+# possorted_genome_bam.bam on the same input. Merge them back so the delivered
+# BAM/CRAM keeps its pre-11 content, and so no uncompressed second BAM is
+# shipped. Both are coordinate-sorted, so samtools merge streams. Returns FALSE
+# (and changes nothing) unless both BAMs exist, i.e. for CellRanger <= 10 or
+# when no BAM was created (keepAlignment = FALSE).
+mergeCellRangerUnassignedAlignments <- function(outsDir, cores = 1) {
+  bam <- file.path(outsDir, "possorted_genome_bam.bam")
+  unassigned <- file.path(outsDir, "unassigned_alignments.bam")
+  if (!file.exists(bam) || !file.exists(unassigned)) {
+    return(FALSE)
+  }
+  merged <- file.path(outsDir, "possorted_genome_bam.merged.bam")
+  ## CellRanger writes a .csi instead of a .bai when a contig is too long for one
+  csi <- file.exists(paste0(bam, ".csi")) && !file.exists(paste0(bam, ".bai"))
+  ezSystem(paste("samtools merge -f -@", cores, "-o", merged, bam, unassigned))
+  ezSystem(paste("samtools index", if (csi) "-c", "-@", cores, merged))
+  idx <- if (csi) ".csi" else ".bai"
+  unlink(c(bam, paste0(bam, c(".bai", ".csi")),
+           unassigned, paste0(unassigned, c(".bai", ".csi"))))
+  if (!file.rename(merged, bam) ||
+      !file.rename(paste0(merged, idx), paste0(bam, idx))) {
+    stop("CellRanger count: could not rename ", merged, " to ", bam)
+  }
+  TRUE
+}
 
 # CellRanger >= 10.1.0 runs the Pan-Human Azimuth cell-type model LOCALLY and by
 # default (no 10x Cloud account, no --cell-annotation-model flag, ~18s for 20k
