@@ -35,7 +35,7 @@ ezMethodCellRangerMulti <- function(input = NA, output = NA, param = NA) {
   ezSystem(cmd)
 
   #7. Delete temp files and rename the final cellranger output folder.
-  # FASTQ input mode places symlinks under fastqs/run<N>/<sampleName>/; tar
+  # FASTQ input mode places its files under fastqs/run<N>/<fastq_id>/; tar
   # mode extracts directly into cwd, so cleanup paths differ.
   if (input$hasColumn("Read1")) {
     unlink(file.path(getwd(), "fastqs"), recursive = TRUE)
@@ -200,12 +200,29 @@ prepareFastqData <- function(input, param) {
 
   #1. Prepare GEX data — input may be either Read1/Read2 (fastq) or RawDataDir (tar).
   if (input$hasColumn("Read1")) {
-    # FASTQ input: link10xFastqPaths symlinks each unique parent dir into
-    # fastqs/run<N>/<sampleName>/. cellranger multi matches by filename prefix.
-    sampleDirs <- link10xFastqPaths(input, param, sampleName)
+    # FASTQ input: link10xFastqPaths links (or, with subsampleReads > 1,
+    # subsamples) the files of each unique parent dir into
+    # fastqs/run<N>/<fastq_id>/ under the fastq_id tenxFastqId(sampleName).
+    # cellranger multi matches by filename prefix. The other libraries get
+    # the same treatment in getCellRangerMultiData().
+    sampleDirs <- link10xFastqPaths(
+      input,
+      param,
+      sampleName,
+      subsampleReads = param$subsampleReads
+    )
     sampleDirs <- normalizePath(sampleDirs)
-    dirList <- list(sampleName = sampleName, sampleDirs = sampleDirs)
+    dirList <- list(sampleName = tenxFastqId(sampleName), sampleDirs = sampleDirs)
+    if (isTRUE(as.numeric(param$subsampleReads) > 1)) {
+      ezLogMethods(
+        "Before Cell Ranger, each FASTQ file of every library was randomly subsampled to 1/",
+        param$subsampleReads, " of its read pairs with seqtk."
+      )
+    }
   } else if (input$hasColumn("RawDataDir")) {
+    if (isTRUE(as.numeric(param$subsampleReads) > 1)) {
+      stop("subsampleReads needs Read1/Read2 input; use nReads to subsample RawDataDir input.")
+    }
     rawSampleDirs <- getFastqDirs(input, "RawDataDir", sampleName)
 
     # Detect multi-pool case: RawDataDir contains comma-separated paths (multiple pools
@@ -384,20 +401,23 @@ getCellRangerMultiData <- function(input, multiColName, sampleName, param) {
   read1ColName <- paste0(modality, " Read1")
 
   if (input$hasColumn(read1ColName)) {
-    # FASTQ input: derive fastq_id from R1 filename prefix (10x naming convention
-    # <fastq_id>_S<N>_L<NNN>_R[12]_001.fastq.gz). The lane segment is dropped by
-    # bcl-convert when a run is not lane-split, so it is optional here too. All
-    # R1 entries for one modality share the same prefix.
-    read1Files <- strsplit(input$getColumn(read1ColName), ",")[[1]]
-    multiName <- unique(sub(
-      "_S\\d+_(L\\d+_)?R[12]_\\d+\\.fastq\\.gz$",
-      "",
-      basename(read1Files)
-    ))
-    multiDirs <- link10xFastqPaths(input, param, sampleName, modality = modality)
+    # FASTQ input: link10xFastqPaths provides the files under the fastq_id
+    # tenxFastqId(sampleName, modality), in folders of their own, whatever
+    # prefixes the source files have.
+    multiName <- tenxFastqId(sampleName, modality)
+    multiDirs <- link10xFastqPaths(
+      input,
+      param,
+      sampleName,
+      modality = modality,
+      subsampleReads = param$subsampleReads
+    )
     multiDirs <- normalizePath(multiDirs)
   } else {
     #2.1. Legacy tar input: locate the multiplex sample
+    if (isTRUE(as.numeric(param$subsampleReads) > 1)) {
+      stop("subsampleReads needs Read1/Read2 input for every library; ", multiColName, " is a tar archive.")
+    }
     multiDirs <- getFastqDirs(input, multiColName, sampleName)
     multiName <- gsub(".tar", "", basename(multiDirs))
 
@@ -879,7 +899,7 @@ EzAppCellRangerMulti <-
     contains = "EzApp",
     methods = list(
       ## cellranger multi unconditional; samtools (CRAM) only for keepBam + secondRef; seqtk only when
-      ## nReads > 0; Biostrings only with a customised reference (controlSeqs, secondRef or extendThreePrime). No Rsamtools::scanBam/bamStats here, unlike CellRangerApp.
+      ## nReads > 0 or subsampleReads > 1; Biostrings only with a customised reference (controlSeqs, secondRef or extendThreePrime). No Rsamtools::scanBam/bamStats here, unlike CellRangerApp.
       citation = function(param = list()) {
         libs <- trimws(unlist(strsplit(paste(param$TenXLibrary, collapse = ","), ",")))
         gexRef <- any(c("GEX", "fixedRNA") %in% libs)
@@ -888,7 +908,7 @@ EzAppCellRangerMulti <-
           "10x Genomics. Cell Ranger. https://www.10xgenomics.com/support/software/cell-ranger",
           "Zheng, G.X.Y. et al. Massively parallel digital transcriptional profiling of single cells. Nature Communications 8, 14049 (2017). https://doi.org/10.1038/ncomms14049",
           if (isTRUE(as.logical(param$keepBam)) && ezIsSpecified(param$secondRef)) "Li, H. et al. The Sequence Alignment/Map format and SAMtools. Bioinformatics 25(16), 2078-2079 (2009). https://doi.org/10.1093/bioinformatics/btp352",
-          if (isTRUE(as.numeric(param$nReads) > 0)) "Li, H. seqtk: a fast and lightweight tool for processing FASTA or FASTQ sequences. https://github.com/lh3/seqtk",
+          if (isTRUE(as.numeric(param$nReads) > 0) || isTRUE(as.numeric(param$subsampleReads) > 1)) "Li, H. seqtk: a fast and lightweight tool for processing FASTA or FASTQ sequences. https://github.com/lh3/seqtk",
           if (custom) "Pagès, H., Aboyoun, P., Gentleman, R. & DebRoy, S. Biostrings: Efficient manipulation of biological strings. R package. https://doi.org/10.18129/B9.bioc.Biostrings"
         )
       },

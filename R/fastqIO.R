@@ -435,15 +435,44 @@ ezMethodSubsampleFastq <- function(
 }
 
 
+## Writes nReads randomly chosen reads of inFile (plain or gzipped) to outFile
+## with seqtk sample; outFile is gzipped if its name ends in .gz. seqtk chooses
+## reads by their position in the file, so the same seed and nReads select the
+## same records from the R1 and the R2 file of a pair, whatever the read
+## lengths. The reads keep their order. A file with fewer than nReads reads is
+## written out completely.
 subsampleFastqFile <- function(inFile, outFile, nReads, seed = 123L) {
-  library(ShortRead)
-  fqs <- FastqSampler(inFile, n = nReads, ordered = TRUE)
-  set.seed(seed)
-  ssReads <- yield(fqs)
-  close(fqs)
-  writeFastq(ssReads, file = outFile, mode = 'w')
-  ## seqtk implementation
-  # cmd = paste("seqtk sample -s 42", inFile, nReads, "| pigz --fast -p1 >", outFile)
-  # ezSystem(cmd)
+  stopifnot(
+    length(inFile) == 1,
+    length(outFile) == 1,
+    length(nReads) == 1,
+    !is.na(nReads),
+    nReads >= 1
+  )
+  if (!file.exists(inFile)) {
+    stop("FASTQ file to subsample not found: ", inFile)
+  }
+  ## without this check a missing seqtk would only show up as a failed pipe
+  if (!nzchar(Sys.which("seqtk"))) {
+    stop(
+      "seqtk is not on the PATH (environment module Tools/seqtk); ",
+      "it is needed to subsample ",
+      inFile
+    )
+  }
+  ## -2 is the two-pass mode: it holds only the positions of the chosen reads
+  ## in memory instead of the reads themselves. The count is written without
+  ## exponent, because paste() would turn 1e6 into "1e+06".
+  cmd <- paste(
+    "seqtk sample -s",
+    as.integer(seed),
+    "-2",
+    shQuote(inFile, type = "cmd"),
+    sprintf("%.0f", nReads)
+  )
+  if (grepl("\\.gz$", outFile)) {
+    cmd <- paste(cmd, "| pigz --fast -p1")
+  }
+  ezSystem(paste(cmd, ">", shQuote(outFile, type = "cmd")))
   return(invisible(outFile))
 }
