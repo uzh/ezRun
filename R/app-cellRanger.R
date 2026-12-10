@@ -9,9 +9,28 @@ ezMethodCellRanger <- function(input = NA, output = NA, param = NA) {
   sampleName <- input$getNames()
 
   # Check which input method to use
+  ## the sample-name part of the FASTQ file names that Cell Ranger looks for
+  fastqSampleName <- sampleName
+  ## stops if subsampleReads or nReads does not fit the kind of input
+  subsampleReads <- check_10x_subsampling(
+    param,
+    fastqInput = input$hasColumn("Read1")
+  )
   if (input$hasColumn("Read1")) {
-    #1. Link fastq files to a temporary directory
-    fileLevelDirs <- link10xFastqPaths(input, param, sampleName)
+    #1. Link the fastq files to a temporary directory, or subsample them into it
+    fileLevelDirs <- link10xFastqPaths(
+      input,
+      param,
+      sampleName,
+      subsampleReads = subsampleReads
+    )
+    fastqSampleName <- tenxFastqId(sampleName)
+    if (subsampleReads > 1) {
+      ezLogMethods(
+        "Before Cell Ranger, each FASTQ file was randomly subsampled to 1/",
+        subsampleReads, " of its read pairs with seqtk."
+      )
+    }
   } else if (input$hasColumn("RawDataDir")) {
     sampleDirs <- sort(getFastqDirs(input, "RawDataDir", sampleName))
 
@@ -90,7 +109,7 @@ ezMethodCellRanger <- function(input = NA, output = NA, param = NA) {
         paste0("--id=", cellRangerFolder),
         paste0("--transcriptome=", annotRefDir),
         paste0("--fastqs=", fileLevelDir),
-        paste0("--sample=", sampleName),
+        paste0("--sample=", fastqSampleName),
         paste0("--localmem=", param$ram),
         paste0("--localcores=", param$cores),
         paste0("--chemistry=", param$chemistry),
@@ -116,7 +135,7 @@ ezMethodCellRanger <- function(input = NA, output = NA, param = NA) {
         paste0("--id=", cellRangerFolder),
         paste0("--reference=", refDir),
         paste0("--fastqs=", fileLevelDir),
-        paste0("--sample=", sampleName),
+        paste0("--sample=", fastqSampleName),
         paste0("--localmem=", param$ram),
         paste0("--localcores=", param$cores)
       )
@@ -821,9 +840,108 @@ getCellRangerVDJReference <- function(param) {
   return(refDir)
 }
 
-link10xFastqPaths <- function(input, param, sampleName, modality = "") {
-  # Modalities like VdjT, VdjB, etc. will have be named according to pattern
-  # VdjBRead1, VdjBRead2, etc.
+## The sample-name part (fastq_id) of the file names under which
+## link10xFastqPaths() provides the reads of a sample, or of one of its other
+## libraries (modality, e.g. "VdjT"). Cell Ranger accepts only letters, digits,
+## underscores and hyphens there.
+tenxFastqId <- function(sampleName, modality = "") {
+  fastqId <- sampleName
+  if (nzchar(modality)) {
+    fastqId <- paste(sampleName, modality, sep = "_")
+  }
+  gsub("[^A-Za-z0-9_-]", "_", fastqId)
+}
+
+## Names Cell Ranger accepts for the read pairs of one FASTQ folder:
+## <fastqId>_S<n>_L<lane>_R1_<chunk>.fastq.gz and the R2 mate (bcl2fastq / BCL
+## Convert naming). read1Files are the R1 files of the pairs. Their sample
+## number, lane and chunk are kept if all of them are named that way and the
+## names stay distinct; a run without lane splitting has no lane and gets L001.
+## Otherwise the pairs are numbered as the lanes of S1.
+tenxFastqNames <- function(read1Files, fastqId) {
+  parts <- stringr::str_match(
+    basename(read1Files),
+    "_S(\\d+)(?:_L(\\d+))?_R1_(\\d+)\\.fastq(?:\\.gz)?$"
+  )
+  lane <- ifelse(is.na(parts[, 3]), "001", parts[, 3])
+  read1 <- sprintf("%s_S%s_L%s_R1_%s", fastqId, parts[, 2], lane, parts[, 4])
+  if (anyNA(parts[, 1]) || anyDuplicated(read1) > 0) {
+    read1 <- sprintf("%s_S1_L%03d_R1_001", fastqId, seq_along(read1Files))
+  }
+  extension <- ifelse(grepl("\\.gz$", read1Files), ".fastq.gz", ".fastq")
+  data.frame(
+    Read1 = paste0(read1, extension),
+    Read2 = paste0(sub("_R1_(\\d+)$", "_R2_\\1", read1), extension),
+    stringsAsFactors = FALSE
+  )
+}
+
+## The factor by which the reads are subsampled: 1 keeps all reads, 4 keeps a
+## quarter of them. A subsampleReads that is not set counts as 1. Any other
+## value below 1 is an error, since the reads would otherwise all be used
+## without notice. subsampleReads is an integer parameter, so a share such as
+## 0.5 arrives here as 0.
+tenx_subsample_factor <- function(subsampleReads) {
+  if (length(subsampleReads) == 0) {
+    return(1)
+  }
+  subsampleFactor <- suppressWarnings(as.numeric(subsampleReads))
+  if (
+    length(subsampleFactor) != 1 ||
+      is.na(subsampleFactor) ||
+      subsampleFactor < 1
+  ) {
+    stop(
+      "subsampleReads must be 1 (use all reads) or a larger whole number: ",
+      "the reads are thinned to 1/subsampleReads, so 4 keeps a quarter. ",
+      "A share such as 0.5 is not accepted. Got: ",
+      paste(subsampleReads, collapse = ", ")
+    )
+  }
+  subsampleFactor
+}
+
+## Checks the subsampling options of the Cell Ranger apps against the kind of
+## input and returns the subsampling factor. FASTQ files in the Read1/Read2
+## columns are subsampled by the factor subsampleReads, the tar archives of
+## RawDataDir to nReads reads per file. The option that does not fit the input
+## is an error, since it would otherwise be ignored without notice.
+check_10x_subsampling <- function(param, fastqInput) {
+  subsampleFactor <- tenx_subsample_factor(param$subsampleReads)
+  if (fastqInput && isTRUE(as.numeric(param$nReads) > 0)) {
+    stop(
+      "nReads needs RawDataDir input; ",
+      "use subsampleReads to subsample Read1/Read2 input."
+    )
+  }
+  if (!fastqInput && subsampleFactor > 1) {
+    stop(
+      "subsampleReads needs Read1/Read2 input; ",
+      "use nReads to subsample RawDataDir input."
+    )
+  }
+  subsampleFactor
+}
+
+## Provides the FASTQ files of a sample for Cell Ranger / Space Ranger. Read1
+## and Read2 (or "<modality> Read1" / "<modality> Read2") may each list several
+## comma-separated files (lanes, runs). Every source folder gets one folder
+## fastqs/run<i>/<fastqId>/, with fastqId = tenxFastqId(sampleName, modality),
+## that holds its files under the names tenxFastqNames() gives them. The files
+## are symlinks or, with subsampleReads > 1, copies that hold about
+## 1/subsampleReads of the read pairs of each file; a pair left without reads
+## is not kept. Returns the folders that hold files.
+link10xFastqPaths <- function(
+  input,
+  param,
+  sampleName,
+  modality = "",
+  subsampleReads = 1
+) {
+  subsampleReads <- tenx_subsample_factor(subsampleReads)
+
+  # Modalities like VdjT, VdjB, etc. are in the columns "VdjT Read1",
+  # "VdjT Read2", etc.
   r1ColumnName <- ifelse(
     nchar(modality) > 0,
     paste0(modality, " Read1"),
@@ -838,48 +956,122 @@ link10xFastqPaths <- function(input, param, sampleName, modality = "") {
     "Read1 AND Read2 must exist for 10X data!" = input$hasColumn(r2ColumnName)
   )
 
-  # Handle comma-separated paths in Read1
+  # Handle comma-separated paths in Read1 and Read2
   read1Files <- strsplit(input$getColumn(r1ColumnName), ",")[[1]]
   read1Files <- file.path(param$dataRoot, read1Files)
-  read1Dirs <- dirname(read1Files)
-  fastqDirsUnique <- unique(sort(read1Dirs))
-
-  # handle comma-separated paths in Read2
   read2Files <- strsplit(input$getColumn(r2ColumnName), ",")[[1]]
   read2Files <- file.path(param$dataRoot, read2Files)
-  read2Dirs <- dirname(read2Files)
-
   stopifnot(
     "Unequal number of Read1 and Read2 files!" = length(read1Files) ==
-      length(read2Files)
+      length(read2Files),
+    "A Read1 or Read2 file is listed more than once!" = !anyDuplicated(c(
+      read1Files,
+      read2Files
+    ))
   )
+
+  # The i-th Read1 and Read2 file form a pair. Where the Read2 files carry the
+  # Read1 names with R2 in place of R1, they are paired by name instead, so the
+  # two lists do not have to be in the same order.
+  read1Mates <- file.path(
+    dirname(read1Files),
+    sub("_R1(_\\d+\\.fastq(\\.gz)?)$", "_R2\\1", basename(read1Files))
+  )
+  if (setequal(read1Mates, read2Files)) {
+    read2Files <- read1Mates
+  }
   stopifnot(
     "Read1 and Read2 files from the same run must be in the same directories!" = all(
-      fastqDirsUnique == unique(sort(read2Dirs))
+      dirname(read1Files) == dirname(read2Files)
     )
   )
 
-  fastqFiles <- c(read1Files, read2Files)
-
-  # Create a directory for the sample's fastq files
-  symLinkDirParent <- file.path(getwd(), "fastqs")
-
-  # Create symlinks for all fastq files
-  fastqDirs = sapply(1:length(fastqDirsUnique), function(fastqDir_i) {
-    # Get all files that are in the current directory
-    runFiles <- fastqFiles[dirname(fastqFiles) == fastqDirsUnique[fastqDir_i]]
-    symLinkDir <- file.path(
-      symLinkDirParent,
-      paste0("run", fastqDir_i),
-      sampleName
+  # One folder per source folder, the files named as Cell Ranger requires
+  fastqId <- tenxFastqId(sampleName, modality)
+  sourceDirs <- unique(sort(dirname(read1Files)))
+  fastqDirs <- file.path(
+    getwd(),
+    "fastqs",
+    paste0("run", seq_along(sourceDirs)),
+    fastqId
+  )
+  pairs <- lapply(seq_along(sourceDirs), function(i) {
+    inRun <- dirname(read1Files) == sourceDirs[i]
+    linkNames <- tenxFastqNames(read1Files[inRun], fastqId)
+    data.frame(
+      Read1 = read1Files[inRun],
+      Read2 = read2Files[inRun],
+      Link1 = file.path(fastqDirs[i], linkNames$Read1),
+      Link2 = file.path(fastqDirs[i], linkNames$Read2),
+      stringsAsFactors = FALSE
     )
-    dir.create(symLinkDir, recursive = TRUE, showWarnings = FALSE)
-    for (i in 1:length(runFiles)) {
-      targetFile <- file.path(symLinkDir, basename(runFiles[i]))
-      file.symlink(runFiles[i], targetFile)
-    }
-    return(symLinkDir)
   })
+  pairs <- do.call(rbind, pairs)
+  for (fastqDir in fastqDirs) {
+    dir.create(fastqDir, recursive = TRUE, showWarnings = FALSE)
+  }
+
+  # the files in the order R1, R2 of the first pair, R1, R2 of the second, ...
+  sourceFiles <- c(rbind(pairs$Read1, pairs$Read2))
+  targetFiles <- c(rbind(pairs$Link1, pairs$Link2))
+  if (subsampleReads > 1) {
+    # Every file is thinned with the same seed and fraction. seqtk then keeps
+    # the same read pairs in the R1 and the R2 file of a pair, and each file
+    # keeps its share of the reads of the sample without being counted first.
+    # The files are separate jobs, so the two files of a pair run side by
+    # side. A job decompresses, picks reads and compresses in a pipe of three
+    # processes: half as many jobs as cores run at a time, and the cores a job
+    # has beyond the first go to the compression.
+    nCores <- max(1L, as.integer(param$cores), na.rm = TRUE)
+    nJobs <- min(length(sourceFiles), max(1L, nCores %/% 2L))
+    ezLog(
+      "subsampling ", length(sourceFiles), " FASTQ files to 1/", subsampleReads,
+      " of their reads, ", nJobs, " at a time"
+    )
+    ezMclapply(
+      seq_along(sourceFiles),
+      function(i, sourceFiles, targetFiles, fraction, threads) {
+        subsampleFastqFile(
+          sourceFiles[i],
+          targetFiles[i],
+          fraction = fraction,
+          threads = threads
+        )
+      },
+      sourceFiles = sourceFiles,
+      targetFiles = targetFiles,
+      fraction = 1 / subsampleReads,
+      threads = max(1L, nCores %/% nJobs - 1L),
+      mc.preschedule = FALSE,
+      mc.cores = nJobs
+    )
+    # A file with only a few reads can be left without any. Cell Ranger gets
+    # the pairs that still have reads and the folders that still hold files.
+    isEmpty <- vapply(
+      pairs$Link1,
+      function(fastqFile) length(readLines(fastqFile, n = 1L)) == 0,
+      logical(1)
+    )
+    if (all(isEmpty)) {
+      stop(
+        "No reads are left after subsampling the FASTQ files of ", fastqId,
+        " by the factor ", subsampleReads, "; use a smaller subsampleReads."
+      )
+    }
+    if (any(isEmpty)) {
+      ezLog(
+        "left without reads by the subsampling and not used: ",
+        paste(pairs$Read1[isEmpty], collapse = ", ")
+      )
+      file.remove(c(pairs$Link1[isEmpty], pairs$Link2[isEmpty]))
+      fastqDirs <- unique(dirname(pairs$Link1[!isEmpty]))
+    }
+  } else if (!all(file.symlink(sourceFiles, targetFiles))) {
+    stop(
+      "Could not link the FASTQ files of ", sampleName, " into ",
+      paste(fastqDirs, collapse = ", ")
+    )
+  }
 
   # Set the directory for CellRanger to use
   return(fastqDirs)
@@ -896,7 +1088,7 @@ EzAppCellRanger <-
     methods = list(
       ## cellranger count/vdj unconditional per TenXLibrary; velocyto only when runVeloCyto is true;
       ## samtools (CRAM) only for GEX + keepAlignment without controlSeqs/secondRef; seqtk only when
-      ## nReads > 0; Rsamtools (computeBamStatsSC) only for GEX + bamStats with a BAM (keepAlignment,
+      ## nReads > 0 or subsampleReads > 1; Rsamtools (computeBamStatsSC) only for GEX + bamStats with a BAM (keepAlignment,
       ## or Cell Ranger < 8); Biostrings only for GEX with a customised reference (controlSeqs, secondRef or
       ## extendThreePrime).
       citation = function(param = list()) {
@@ -909,7 +1101,7 @@ EzAppCellRanger <-
           "Zheng, G.X.Y. et al. Massively parallel digital transcriptional profiling of single cells. Nature Communications 8, 14049 (2017). https://doi.org/10.1038/ncomms14049",
           if (isTRUE(as.logical(param$runVeloCyto))) "La Manno, G. et al. RNA velocity of single cells. Nature 560, 494-498 (2018). https://doi.org/10.1038/s41586-018-0414-6",
           if (gex && isTRUE(crVersion >= "10.1.0") && identical(getSpecies(param$refBuild), "Human")) "Sarkar, S. et al. Organism-scale annotation with Pan-human Azimuth. bioRxiv (2026) [preprint, not peer-reviewed]. https://doi.org/10.64898/2026.07.16.738997",
-          if (isTRUE(as.numeric(param$nReads) > 0)) "Li, H. seqtk: a fast and lightweight tool for processing FASTA or FASTQ sequences. https://github.com/lh3/seqtk",
+          if (isTRUE(as.numeric(param$nReads) > 0) || isTRUE(as.numeric(param$subsampleReads) > 1)) "Li, H. seqtk: a fast and lightweight tool for processing FASTA or FASTQ sequences. https://github.com/lh3/seqtk",
           if (gex && isTRUE(as.logical(param$bamStats)) && (keep || isTRUE(crVersion < "8"))) "Morgan, M. & Pagès, H. Rsamtools: Binary alignment (BAM), FASTA, variant call (BCF), and tabix file import. R package. https://doi.org/10.18129/B9.bioc.Rsamtools",
           if (custom) "Pagès, H., Aboyoun, P., Gentleman, R. & DebRoy, S. Biostrings: Efficient manipulation of biological strings. R package. https://doi.org/10.18129/B9.bioc.Biostrings"
         )
