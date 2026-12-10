@@ -197,6 +197,11 @@ ezMethodCellRangerMulti <- function(input = NA, output = NA, param = NA) {
 
 prepareFastqData <- function(input, param) {
   sampleName <- input$getNames()
+  ## stops if subsampleReads or nReads does not fit the kind of input
+  subsampleReads <- check_10x_subsampling(
+    param,
+    fastqInput = input$hasColumn("Read1")
+  )
 
   #1. Prepare GEX data — input may be either Read1/Read2 (fastq) or RawDataDir (tar).
   if (input$hasColumn("Read1")) {
@@ -209,20 +214,17 @@ prepareFastqData <- function(input, param) {
       input,
       param,
       sampleName,
-      subsampleReads = param$subsampleReads
+      subsampleReads = subsampleReads
     )
     sampleDirs <- normalizePath(sampleDirs)
     dirList <- list(sampleName = tenxFastqId(sampleName), sampleDirs = sampleDirs)
-    if (isTRUE(as.numeric(param$subsampleReads) > 1)) {
+    if (subsampleReads > 1) {
       ezLogMethods(
         "Before Cell Ranger, each FASTQ file of every library was randomly subsampled to 1/",
-        param$subsampleReads, " of its read pairs with seqtk."
+        subsampleReads, " of its read pairs with seqtk."
       )
     }
   } else if (input$hasColumn("RawDataDir")) {
-    if (isTRUE(as.numeric(param$subsampleReads) > 1)) {
-      stop("subsampleReads needs Read1/Read2 input; use nReads to subsample RawDataDir input.")
-    }
     rawSampleDirs <- getFastqDirs(input, "RawDataDir", sampleName)
 
     # Detect multi-pool case: RawDataDir contains comma-separated paths (multiple pools

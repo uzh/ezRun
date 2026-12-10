@@ -11,25 +11,27 @@ ezMethodCellRanger <- function(input = NA, output = NA, param = NA) {
   # Check which input method to use
   ## the sample-name part of the FASTQ file names that Cell Ranger looks for
   fastqSampleName <- sampleName
+  ## stops if subsampleReads or nReads does not fit the kind of input
+  subsampleReads <- check_10x_subsampling(
+    param,
+    fastqInput = input$hasColumn("Read1")
+  )
   if (input$hasColumn("Read1")) {
     #1. Link the fastq files to a temporary directory, or subsample them into it
     fileLevelDirs <- link10xFastqPaths(
       input,
       param,
       sampleName,
-      subsampleReads = param$subsampleReads
+      subsampleReads = subsampleReads
     )
     fastqSampleName <- tenxFastqId(sampleName)
-    if (isTRUE(as.numeric(param$subsampleReads) > 1)) {
+    if (subsampleReads > 1) {
       ezLogMethods(
         "Before Cell Ranger, each FASTQ file was randomly subsampled to 1/",
-        param$subsampleReads, " of its read pairs with seqtk."
+        subsampleReads, " of its read pairs with seqtk."
       )
     }
   } else if (input$hasColumn("RawDataDir")) {
-    if (isTRUE(as.numeric(param$subsampleReads) > 1)) {
-      stop("subsampleReads needs Read1/Read2 input; use nReads to subsample RawDataDir input.")
-    }
     sampleDirs <- sort(getFastqDirs(input, "RawDataDir", sampleName))
 
     #1. extract tar files if they are in tar format
@@ -874,27 +876,51 @@ tenxFastqNames <- function(read1Files, fastqId) {
   )
 }
 
-## Number of reads to keep from each FASTQ file when the reads of a sample are
-## subsampled by the factor subsampleReads. Every file keeps the same share, so
-## a sample spread over several files (lanes, runs) is thinned evenly; a file
-## that has reads keeps at least one.
-subsampledReadCounts <- function(readCounts, subsampleReads) {
-  stopifnot(subsampleReads >= 1, readCounts >= 0)
-  pmax(round(readCounts / subsampleReads), pmin(readCounts, 1))
+## The factor by which the reads are subsampled: 1 keeps all reads, 4 keeps a
+## quarter of them. A subsampleReads that is not set counts as 1. Any other
+## value below 1 is an error, since the reads would otherwise all be used
+## without notice. subsampleReads is an integer parameter, so a share such as
+## 0.5 arrives here as 0.
+tenx_subsample_factor <- function(subsampleReads) {
+  if (length(subsampleReads) == 0) {
+    return(1)
+  }
+  subsampleFactor <- suppressWarnings(as.numeric(subsampleReads))
+  if (
+    length(subsampleFactor) != 1 ||
+      is.na(subsampleFactor) ||
+      subsampleFactor < 1
+  ) {
+    stop(
+      "subsampleReads must be 1 (use all reads) or a larger whole number: ",
+      "the reads are thinned to 1/subsampleReads, so 4 keeps a quarter. ",
+      "A share such as 0.5 is not accepted. Got: ",
+      paste(subsampleReads, collapse = ", ")
+    )
+  }
+  subsampleFactor
 }
 
-## Number of reads of one FASTQ file, plain or gzipped, from its line count.
-## The count is a double, so it is not limited to R's integer range.
-countFastqReads <- function(fastqFile) {
-  nLines <- ezSystem(
-    paste("zcat -f", shQuote(fastqFile, type = "cmd"), "| wc -l"),
-    echo = FALSE,
-    intern = TRUE
-  )
-  if (!is.null(attr(nLines, "status"))) {
-    stop("Counting the reads failed for ", fastqFile)
+## Checks the subsampling options of the Cell Ranger apps against the kind of
+## input and returns the subsampling factor. FASTQ files in the Read1/Read2
+## columns are subsampled by the factor subsampleReads, the tar archives of
+## RawDataDir to nReads reads per file. The option that does not fit the input
+## is an error, since it would otherwise be ignored without notice.
+check_10x_subsampling <- function(param, fastqInput) {
+  subsampleFactor <- tenx_subsample_factor(param$subsampleReads)
+  if (fastqInput && isTRUE(as.numeric(param$nReads) > 0)) {
+    stop(
+      "nReads needs RawDataDir input; ",
+      "use subsampleReads to subsample Read1/Read2 input."
+    )
   }
-  as.numeric(nLines) / 4
+  if (!fastqInput && subsampleFactor > 1) {
+    stop(
+      "subsampleReads needs Read1/Read2 input; ",
+      "use nReads to subsample RawDataDir input."
+    )
+  }
+  subsampleFactor
 }
 
 ## Provides the FASTQ files of a sample for Cell Ranger / Space Ranger. Read1
@@ -902,8 +928,9 @@ countFastqReads <- function(fastqFile) {
 ## comma-separated files (lanes, runs). Every source folder gets one folder
 ## fastqs/run<i>/<fastqId>/, with fastqId = tenxFastqId(sampleName, modality),
 ## that holds its files under the names tenxFastqNames() gives them. The files
-## are symlinks or, with subsampleReads > 1, copies that hold
-## 1/subsampleReads of the read pairs of each file. Returns the folders.
+## are symlinks or, with subsampleReads > 1, copies that hold about
+## 1/subsampleReads of the read pairs of each file; a pair left without reads
+## is not kept. Returns the folders that hold files.
 link10xFastqPaths <- function(
   input,
   param,
@@ -911,6 +938,8 @@ link10xFastqPaths <- function(
   modality = "",
   subsampleReads = 1
 ) {
+  subsampleReads <- tenx_subsample_factor(subsampleReads)
+
   # Modalities like VdjT, VdjB, etc. are in the columns "VdjT Read1",
   # "VdjT Read2", etc.
   r1ColumnName <- ifelse(
@@ -982,40 +1011,66 @@ link10xFastqPaths <- function(
     dir.create(fastqDir, recursive = TRUE, showWarnings = FALSE)
   }
 
-  subsampleReads <- as.numeric(subsampleReads)
-  doSubsample <- isTRUE(subsampleReads > 1)
-  providePair <- function(i) {
-    pair <- pairs[i, ]
-    if (doSubsample) {
-      # both files of a pair get the same nReads and seed, so seqtk keeps the
-      # same read pairs in both
-      readCount <- countFastqReads(pair$Read1)
-      nReads <- subsampledReadCounts(readCount, subsampleReads)
-      if (nReads < readCount) {
-        ezLog(
-          "subsampling ", pair$Read1, " and its mate: keeping ",
-          sprintf("%.0f of %.0f", nReads, readCount), " read pairs"
-        )
-        subsampleFastqFile(pair$Read1, pair$Link1, nReads)
-        subsampleFastqFile(pair$Read2, pair$Link2, nReads)
-        return(nReads)
-      }
-    }
-    if (!all(file.symlink(c(pair$Read1, pair$Read2), c(pair$Link1, pair$Link2)))) {
-      stop("Could not link ", pair$Read1, " and its mate into ", dirname(pair$Link1))
-    }
-    return(NA)
-  }
-  if (doSubsample) {
-    nCores <- max(1, min(as.integer(param$cores), nrow(pairs)), na.rm = TRUE)
-    ezMclapply(
-      seq_len(nrow(pairs)),
-      providePair,
-      mc.preschedule = FALSE,
-      mc.cores = nCores
+  # the files in the order R1, R2 of the first pair, R1, R2 of the second, ...
+  sourceFiles <- c(rbind(pairs$Read1, pairs$Read2))
+  targetFiles <- c(rbind(pairs$Link1, pairs$Link2))
+  if (subsampleReads > 1) {
+    # Every file is thinned with the same seed and fraction. seqtk then keeps
+    # the same read pairs in the R1 and the R2 file of a pair, and each file
+    # keeps its share of the reads of the sample without being counted first.
+    # The files are separate jobs, so the two files of a pair run side by
+    # side. A job decompresses, picks reads and compresses in a pipe of three
+    # processes: half as many jobs as cores run at a time, and the cores a job
+    # has beyond the first go to the compression.
+    nCores <- max(1L, as.integer(param$cores), na.rm = TRUE)
+    nJobs <- min(length(sourceFiles), max(1L, nCores %/% 2L))
+    ezLog(
+      "subsampling ", length(sourceFiles), " FASTQ files to 1/", subsampleReads,
+      " of their reads, ", nJobs, " at a time"
     )
-  } else {
-    lapply(seq_len(nrow(pairs)), providePair)
+    ezMclapply(
+      seq_along(sourceFiles),
+      function(i, sourceFiles, targetFiles, fraction, threads) {
+        subsampleFastqFile(
+          sourceFiles[i],
+          targetFiles[i],
+          fraction = fraction,
+          threads = threads
+        )
+      },
+      sourceFiles = sourceFiles,
+      targetFiles = targetFiles,
+      fraction = 1 / subsampleReads,
+      threads = max(1L, nCores %/% nJobs - 1L),
+      mc.preschedule = FALSE,
+      mc.cores = nJobs
+    )
+    # A file with only a few reads can be left without any. Cell Ranger gets
+    # the pairs that still have reads and the folders that still hold files.
+    isEmpty <- vapply(
+      pairs$Link1,
+      function(fastqFile) length(readLines(fastqFile, n = 1L)) == 0,
+      logical(1)
+    )
+    if (all(isEmpty)) {
+      stop(
+        "No reads are left after subsampling the FASTQ files of ", fastqId,
+        " by the factor ", subsampleReads, "; use a smaller subsampleReads."
+      )
+    }
+    if (any(isEmpty)) {
+      ezLog(
+        "left without reads by the subsampling and not used: ",
+        paste(pairs$Read1[isEmpty], collapse = ", ")
+      )
+      file.remove(c(pairs$Link1[isEmpty], pairs$Link2[isEmpty]))
+      fastqDirs <- unique(dirname(pairs$Link1[!isEmpty]))
+    }
+  } else if (!all(file.symlink(sourceFiles, targetFiles))) {
+    stop(
+      "Could not link the FASTQ files of ", sampleName, " into ",
+      paste(fastqDirs, collapse = ", ")
+    )
   }
 
   # Set the directory for CellRanger to use
