@@ -30,6 +30,12 @@ test_that("addMissingGeneRows adds a gene row for transcripts without one", {
   expect_equal(which(fixed$gene_id == "G2")[1], which(fixed$type == "gene" & fixed$gene_id == "G2"))
   ## a GTF without orphans is returned unchanged
   expect_identical(addMissingGeneRows(gtf[gtf$gene_id == "G1"]), gtf[gtf$gene_id == "G1"])
+  ## a gene row without transcripts is dropped (Rhapsody 4.0 validator rejects it)
+  childless <- gtf[gtf$gene_id == "G1" & gtf$type == "gene"]
+  childless$gene_id <- "G3"
+  fixed3 <- addMissingGeneRows(c(gtf, childless))
+  expect_false("G3" %in% fixed3$gene_id)
+  expect_setequal(fixed3$gene_id[fixed3$type == "gene"], c("G1", "G2"))
   ## export round trip keeps the gene row
   outFn <- tempfile(fileext = ".gtf")
   export.gff2(fixed, con = outFn)

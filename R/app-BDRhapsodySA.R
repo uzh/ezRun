@@ -183,13 +183,22 @@ makeBdRhapRefYmlFile <- function(fasta_path, gtf_path, archive_prefix, param) {
   return(bdYaml)
 }
 
-## Rhapsody 3.0's mist_annotation_filter stops with KeyError on a gene_id whose
-## transcripts have no `gene` row. FGCZ GENCODE GTFs carry ~190 such genes
-## (Release_48: 186, e.g. ENSG00000285629), so the reference build failed.
-## Add one gene row per such gene, spanning its transcripts, placed first.
+## FGCZ GENCODE GTFs are not gene-transcript consistent (Release_48: 186
+## genes have transcripts but no `gene` row, e.g. ENSG00000285629; 220 `gene`
+## rows have no transcript). Rhapsody 3.0's mist_annotation_filter stops with
+## KeyError on the first kind; Rhapsody 4.0's mist_validate_gtf rejects the
+## second. Drop childless gene rows, and add one gene row per gene that lacks
+## it, spanning its transcripts, placed first.
 addMissingGeneRows <- function(gtf) {
   isTx <- gtf$type == "transcript"
-  missing <- setdiff(unique(gtf$gene_id[isTx]), gtf$gene_id[gtf$type == "gene"])
+  txGenes <- unique(gtf$gene_id[isTx])
+  childless <- gtf$type == "gene" & !(gtf$gene_id %in% txGenes)
+  if (any(childless)) {
+    message("addMissingGeneRows: dropped ", sum(childless), " gene rows without transcripts")
+    gtf <- gtf[!childless]
+    isTx <- gtf$type == "transcript"
+  }
+  missing <- setdiff(txGenes, gtf$gene_id[gtf$type == "gene"])
   if (length(missing) == 0) {
     return(gtf)
   }
