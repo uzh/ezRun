@@ -41,3 +41,22 @@ test_that("addMissingGeneRows adds a gene row for transcripts without one", {
   export.gff2(fixed, con = outFn)
   expect_true(any(grepl('\tgene\t900\t1800\t.*gene_id "G2"', readLines(outFn))))
 })
+
+test_that("moveBdRefArchive keeps an archive already in the working dir", {
+  ## controlSeqs: the reference is built in the job dir, so source == target
+  wd <- tempfile("bdref_wd"); dir.create(wd)
+  old <- setwd(wd); on.exit(setwd(old), add = TRUE)
+  refArchive <- file.path(getwd(), "BD-WTA_customised_Ref_Rhap_reference.tar.gz")
+  writeLines("x", basename(refArchive))
+  expect_silent(res <- moveBdRefArchive(refArchive))
+  expect_equal(res, refArchive)
+  expect_true(file.exists(refArchive))
+
+  ## shared reference: archive built in cwd, moved next to the annotation
+  target <- tempfile("bdref_target"); dir.create(target)
+  refArchive2 <- file.path(target, "genes_BD-WTA_SC__Index_Rhap_reference.tar.gz")
+  writeLines("y", basename(refArchive2))
+  moveBdRefArchive(refArchive2)
+  expect_true(file.exists(refArchive2))
+  expect_false(file.exists(basename(refArchive2)))
+})

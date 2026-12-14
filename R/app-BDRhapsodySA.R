@@ -326,10 +326,21 @@ getBdWtaReference <- function(param) {
   ezSystem(cmd)
 
   # Move the result over and remove files
-  ezSystem(sprintf("mv %s %s", basename(refArchive), dirname(refDir)))
+  moveBdRefArchive(refArchive)
   file.remove(gtfFile)
 
   return(refArchive)
+}
+
+## makeRhapReference writes the archive to the working dir. Move it to its
+## final place, unless that is the working dir already (controlSeqs builds
+## the reference in the job dir, and `mv` fails on source == target).
+moveBdRefArchive <- function(refArchive) {
+  target <- dirname(refArchive)
+  if (normalizePath(target) != normalizePath(getwd())) {
+    ezSystem(sprintf("mv %s %s", basename(refArchive), target))
+  }
+  invisible(refArchive)
 }
 
 postProcessTagResults <- function(param, output, sampleName) {
