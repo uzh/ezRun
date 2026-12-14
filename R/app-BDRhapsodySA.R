@@ -183,6 +183,39 @@ makeBdRhapRefYmlFile <- function(fasta_path, gtf_path, archive_prefix, param) {
   return(bdYaml)
 }
 
+## Rhapsody 3.0's mist_annotation_filter stops with KeyError on a gene_id whose
+## transcripts have no `gene` row. FGCZ GENCODE GTFs carry ~190 such genes
+## (Release_48: 186, e.g. ENSG00000285629), so the reference build failed.
+## Add one gene row per such gene, spanning its transcripts, placed first.
+addMissingGeneRows <- function(gtf) {
+  isTx <- gtf$type == "transcript"
+  missing <- setdiff(unique(gtf$gene_id[isTx]), gtf$gene_id[gtf$type == "gene"])
+  if (length(missing) == 0) {
+    return(gtf)
+  }
+  tx <- gtf[isTx & gtf$gene_id %in% missing]
+  first <- match(missing, tx$gene_id)
+  geneGr <- tx[first]
+  start(geneGr) <- tapply(start(tx), tx$gene_id, min)[missing]
+  end(geneGr) <- tapply(end(tx), tx$gene_id, max)[missing]
+  mc <- mcols(geneGr)
+  txCols <- grep(
+    "^(transcript|exon|protein|ccds|havana_transcript|tag$|level$)",
+    colnames(mc),
+    value = TRUE
+  )
+  for (col in txCols) {
+    mc[[col]][] <- NA
+  }
+  if (is.factor(mc$type)) {
+    levels(mc$type) <- union(levels(mc$type), "gene")
+  }
+  mc$type[] <- "gene"
+  mcols(geneGr) <- mc
+  message("addMissingGeneRows: added ", length(geneGr), " gene rows")
+  c(geneGr, gtf)
+}
+
 getBdWtaReference <- function(param) {
   require(rtracklayer)
   cwd <- getwd()
@@ -256,10 +289,12 @@ getBdWtaReference <- function(param) {
     fileext = ".gtf"
   )
   if (ezIsSpecified(param$transcriptTypes)) {
-    export.gff2(gtfByTxTypes(param, param$transcriptTypes), con = gtfFile)
+    gtf <- gtfByTxTypes(param, param$transcriptTypes)
   } else {
-    file.copy(from = param$ezRef@refFeatureFile, to = gtfFile)
+    gtf <- import(param$ezRef@refFeatureFile)
   }
+  export.gff2(addMissingGeneRows(gtf), con = gtfFile)
+  rm(gtf)
   if (ezIsSpecified(param$controlSeqs)) {
     extraGR <- makeExtraControlSeqGR(param)
     gtfExtraFn <- tempfile(
