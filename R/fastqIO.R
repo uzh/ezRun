@@ -370,7 +370,6 @@ ezMethodSubsampleFastq <- function(
   param = NA,
   n = 1e6
 ) {
-  require(ShortRead)
   ## if output is not an EzDataset, set it!
   if (!is(output, "EzDataset")) {
     output <- input$copy()
@@ -407,7 +406,9 @@ ezMethodSubsampleFastq <- function(
 
   dataset <- input$meta
   samples <- rownames(dataset)
-  parallel::mclapply(
+  ## ezMclapply stops if the subsampling of a sample fails. A plain mclapply
+  ## only warns, and the app would fail later on the missing files.
+  ezMclapply(
     samples,
     function(sm, input, output, param, n) {
       subsampleFastqFile(
@@ -422,11 +423,13 @@ ezMethodSubsampleFastq <- function(
           nReads = n
         )
       }
+      ## ezMclapply takes a NULL result for a failed job
+      return(sm)
     },
     input = input,
     output = output,
     param = param,
-    n,
+    n = n,
     mc.cores = param$cores
   )
   ## we have to clean memory here, since non-cleared RAM causes out-of-memory in subsequent multi-thread STAR
@@ -435,15 +438,75 @@ ezMethodSubsampleFastq <- function(
 }
 
 
-subsampleFastqFile <- function(inFile, outFile, nReads, seed = 123L) {
-  library(ShortRead)
-  fqs <- FastqSampler(inFile, n = nReads, ordered = TRUE)
-  set.seed(seed)
-  ssReads <- yield(fqs)
-  close(fqs)
-  writeFastq(ssReads, file = outFile, mode = 'w')
-  ## seqtk implementation
-  # cmd = paste("seqtk sample -s 42", inFile, nReads, "| pigz --fast -p1 >", outFile)
-  # ezSystem(cmd)
+## Writes randomly chosen reads of inFile (plain or gzipped) to outFile with
+## seqtk sample; outFile is gzipped if its name ends in .gz. Give either
+## nReads, the number of reads to keep, or fraction, the share of the reads to
+## keep (above 0 and below 1). seqtk chooses reads by their position in the
+## file, so the same seed with the same nReads or fraction selects the same
+## records from the R1 and the R2 file of a pair, whatever the read lengths.
+## The reads keep their order.
+## nReads gives an exact count, but seqtk reads the file twice for it; a file
+## with fewer than nReads reads is written out completely. A fraction needs a
+## single pass and no read count: every read is kept with that probability, so
+## the number of reads kept varies slightly around fraction * reads.
+## threads is the number of pigz threads that compress the output.
+subsampleFastqFile <- function(
+  inFile,
+  outFile,
+  nReads = NULL,
+  seed = 123L,
+  fraction = NULL,
+  threads = 1L
+) {
+  stopifnot(length(inFile) == 1, length(outFile) == 1)
+  if (is.null(nReads) == is.null(fraction)) {
+    stop("subsampleFastqFile needs either nReads or fraction")
+  }
+  if (is.null(fraction)) {
+    stopifnot(length(nReads) == 1, !is.na(nReads), nReads >= 1)
+    ## -2 is the two-pass mode: it holds only the positions of the chosen reads
+    ## in memory instead of the reads themselves. The count is written without
+    ## exponent, because paste() would turn 1e6 into "1e+06".
+    cmd <- paste(
+      "seqtk sample -s",
+      as.integer(seed),
+      "-2",
+      shQuote(inFile, type = "cmd"),
+      sprintf("%.0f", nReads)
+    )
+  } else {
+    stopifnot(length(fraction) == 1, !is.na(fraction))
+    ## seqtk takes a value of 1 or more as a number of reads, so the fraction
+    ## has to be below 1 in the form in which the command holds it
+    fractionArg <- sprintf("%.15g", fraction)
+    if (!(as.numeric(fractionArg) > 0 && as.numeric(fractionArg) < 1)) {
+      stop("fraction must be above 0 and below 1, but is ", fraction)
+    }
+    ## pigz decompresses (with -f a plain file passes through), so that seqtk
+    ## only picks the reads and the two steps run on separate cores
+    cmd <- paste(
+      "pigz -dcf",
+      shQuote(inFile, type = "cmd"),
+      "| seqtk sample -s",
+      as.integer(seed),
+      "-",
+      fractionArg
+    )
+  }
+  if (!file.exists(inFile)) {
+    stop("FASTQ file to subsample not found: ", inFile)
+  }
+  ## without this check a missing seqtk would only show up as a failed pipe
+  if (!nzchar(Sys.which("seqtk"))) {
+    stop(
+      "seqtk is not on the PATH (environment module Tools/seqtk); ",
+      "it is needed to subsample ",
+      inFile
+    )
+  }
+  if (grepl("\\.gz$", outFile)) {
+    cmd <- paste0(cmd, " | pigz --fast -p", max(1L, as.integer(threads)))
+  }
+  ezSystem(paste(cmd, ">", shQuote(outFile, type = "cmd")))
   return(invisible(outFile))
 }

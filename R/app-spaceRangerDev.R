@@ -89,14 +89,11 @@ ezMethodSpaceRangerDev <- function(input = NA, output = NA, param = NA) {
 
   # Input may be either Read1/Read2 (FASTQ) or RawDataDir (tar archive).
   if (input$hasColumn("Read1")) {
+    # link10xFastqPaths names the linked files after this one fastq id,
+    # whatever prefixes the source files have
     sampleDirs <- link10xFastqPaths(input, param, sampleName)
     sampleDirs <- normalizePath(sampleDirs)
-    read1Files <- strsplit(input$getColumn("Read1"), ",")[[1]]
-    sampleNameFQ <- unique(sub(
-      "_S\\d+(_L\\d+)?_R[12]_\\d+\\.fastq\\.gz$",
-      "",
-      basename(read1Files)
-    ))
+    sampleNameFQ <- tenxFastqId(sampleName)
   } else if (input$hasColumn("RawDataDir")) {
     sampleDirs <- getFastqDirs(input, "RawDataDir", sampleName)
     sampleNameFQ <- sub('.tar', '', basename(sampleDirs))
@@ -119,11 +116,8 @@ ezMethodSpaceRangerDev <- function(input = NA, output = NA, param = NA) {
       sampleName <- sampleNameFQ
     }
   } else if (any(sampleNameFQ != sampleName)) {
-    #2.1 Fix FileNames (tar mode only — FASTQ symlinks already preserve their
-    # original filenames, which match the per-pool sampleNameFQ prefix).
-    if (!input$hasColumn("RawDataDir")) {
-      stop("Multi-prefix FASTQ input is not yet supported by SpaceRanger; pre-merge or use a single sample prefix.")
-    }
+    #2.1 Fix FileNames (tar mode only — FASTQ input always has the single
+    # prefix that link10xFastqPaths gave it).
     cwd <- getwd()
     sampleNameFQ <- file.path(strsplit(sampleDir, ',')[[1]], sampleNameFQ)
     for (fileLevelDir in sampleNameFQ) {
@@ -310,7 +304,7 @@ ezMethodSpaceRangerDev <- function(input = NA, output = NA, param = NA) {
 
   ezSystem(cmd)
 
-  # FASTQ mode places symlinks under fastqs/run<N>/<sampleName>/; tar mode
+  # FASTQ mode places symlinks under fastqs/run<N>/<fastq_id>/; tar mode
   # extracts run dirs into cwd, so cleanup paths differ.
   if (input$hasColumn("Read1")) {
     unlink(file.path(getwd(), "fastqs"), recursive = TRUE)
