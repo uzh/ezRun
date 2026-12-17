@@ -106,7 +106,23 @@ def build_sheet(bf, order_id, plate_ids, kit):
         plate = bf.read("plate", {"id": plate_id}).to_list_dict()[0]
         pos = {int(s["id"]): norm_well(s["_gridposition"]) for s in plate["sample"]}
         libs = read_many(bf, "sample", pos)
-        tubes = sorted({l.get("tubeid") for l in libs if "#" in (l.get("tubeid") or "")})
+        # A plate can be shared between orders: keep this order's wells and the
+        # FGCZ controls (which live in the project container), drop the rest.
+        mine, foreign = [], Counter()
+        for l in libs:
+            cid = int((l.get("container") or {}).get("id") or 0)
+            if cid == order_id or (l.get("tubeid") or "").startswith("FGCZ_control"):
+                mine.append(l)
+            elif len((l.get("multiplexid") or "").strip()) == BARCODE_LEN:
+                foreign[cid] += 1
+        if foreign:
+            print(f"plate {plate_id}: skipping wells of other orders: "
+                  + ", ".join(f"o{c} ({n} wells)" for c, n in sorted(foreign.items())), file=sys.stderr)
+        libs = mine
+        # every non-control tube, not only '<order>/1#<n>': replacement samples
+        # arrive in their own tube ('<order>/2', ...)
+        tubes = sorted({l.get("tubeid") for l in libs
+                        if l.get("tubeid") and not l["tubeid"].startswith("FGCZ_control")})
         bio = {}
         for i in range(0, len(tubes), 100):
             for b in bf.read("sample", {"tubeid": tubes[i:i + 100]}, max_results=None).to_list_dict():
