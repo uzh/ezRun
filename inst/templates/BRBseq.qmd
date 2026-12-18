@@ -25,6 +25,7 @@ poolSummary  <- ezLoadRobj("poolSummary")
 plateVersion <- ezLoadRobj("plateVersion")
 ySignal      <- if (file.exists("ySignal.qs2")) ezLoadRobj("ySignal") else NULL
 countQC      <- if (file.exists("countQC.qs2")) ezLoadRobj("countQC") else "not run"
+provenance   <- if (file.exists("provenance.qs2")) ezLoadRobj("provenance") else list()
 
 ## Okabe-Ito, colour-blind safe; roles are also told apart by shape
 ROLE_COL <- c(sample = "#0072B2", control = "#E69F00", neg = "#CC79A7")
@@ -47,6 +48,17 @@ note <- function(status, text) {
 }
 pct <- function(x) sprintf("%.1f%%", 100 * as.numeric(x))
 smp <- libs[libs$Role == "sample", ]
+```
+
+```{r provenance}
+#| include: false
+## B-Fabric provenance (project/order/user/time) for the Session Info tab and the
+## Download-panel ZIP name. Mirrors CountQC.qmd.
+.fgcz_project  <- as.character(provenance$project %||% "")
+.fgcz_order    <- as.character(provenance$order %||% "")
+.fgcz_user     <- unname(Sys.info()[["user"]])
+if (!nzchar(.fgcz_user %||% "")) .fgcz_user <- Sys.getenv("USER", "unknown")
+.fgcz_rendered <- format(Sys.time(), "%Y-%m-%d %H:%M:%S %Z")
 ```
 
 ::: {.panel-tabset}
@@ -223,5 +235,45 @@ cat(sprintf(paste0(
   "<code>sampleSheet_used.tsv</code>; <code>CountQC/</code> = CountQC report on the sample libraries; <code>pools/&lt;pool&gt;/</code> = STARsolo summary, per-barcode read statistics and the raw pool matrix.</p>"),
   plateVersion, if (isTRUE(as.logical(param$countIntrons))) "GeneFull (exons + introns)" else "Gene (exons)"))
 ```
+
+# Session Info
+
+::: {.panel-tabset}
+
+## Report provenance
+
+```{r report-metadata-marker}
+#| results: asis
+.attrs <- c(
+  if (nzchar(.fgcz_project)) sprintf(' data-project-id="%s"', .fgcz_project),
+  if (nzchar(.fgcz_order))   sprintf(' data-order-id="%s"',   .fgcz_order),
+  sprintf(' data-generated-by="%s"', "ezRun BRBseq"),
+  sprintf(' data-generated-at="%s"', .fgcz_rendered)
+)
+cat('<div id="fgcz-report-metadata" hidden', paste(.attrs, collapse = ""), '></div>')
+```
+
+```{r report-provenance}
+.prov <- c(
+  "Project"     = .fgcz_project,
+  "Order"       = .fgcz_order,
+  "Rendered by" = .fgcz_user,
+  "Rendered at" = .fgcz_rendered,
+  "Host"        = unname(Sys.info()[["nodename"]]),
+  "R version"   = paste(R.version$major, R.version$minor, sep = ".")
+)
+.prov <- .prov[nzchar(.prov)]
+knitr::kable(
+  data.frame(Field = names(.prov), Value = unname(.prov), check.names = FALSE),
+  caption = "Provenance for this rendered report.")
+```
+
+## R session info
+
+```{r session-info}
+ezSessionInfo()
+```
+
+:::
 
 :::

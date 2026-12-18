@@ -59,9 +59,30 @@ ezMethodBRBseq <- function(input = NA, output = NA, param = NA) {
     libs = libs, umiByPool = asg$umiByPool, poolSummary = poolSummary,
     plateVersion = plateVersion,
     ySignal = brbYGeneSignal(pools, libs, param),
-    countQC = countQC
+    countQC = countQC,
+    provenance = brbProvenance(input, output, param)
   )
   return("Success")
+}
+
+##' Project / order for the report's Session Info tab and the Download-panel ZIP
+##' name: order from the input pools' B-Fabric column (else the sample sheet
+##' name), project from the gstore result path. Empty strings when not resolvable.
+brbProvenance <- function(input, output, param) {
+  firstId <- function(x, prefix) {
+    for (s in as.character(x)) {
+      hit <- regmatches(s, regexpr(sprintf("(?<![A-Za-z0-9])%s[0-9]{3,6}(?![0-9])", prefix), s, perl = TRUE))
+      if (length(hit)) return(hit)
+    }
+    ""
+  }
+  rd <- tryCatch(if (output$hasColumn("ResultDir")) as.character(output$getColumn("ResultDir")) else character(0),
+                 error = function(e) character(0))
+  order <- tryCatch(if (input$hasColumn("Order Id")) unique(na.omit(as.character(input$getColumn("Order Id")))) else character(0),
+                    error = function(e) character(0))
+  order <- if (length(order) && nzchar(order[1])) paste0("o", order[1]) else
+    firstId(c(basename(as.character(param$sampleSheet %||% "")), rd), "o")
+  list(project = firstId(c(rd, as.character(param$dataRoot %||% "")), "p"), order = order)
 }
 
 ##' CountQC on the sample libraries; controls and negatives are left out unless
