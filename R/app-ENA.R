@@ -60,9 +60,9 @@
   stop("Could not download ", ftpPath, " after ", tries, " attempts")
 }
 
-## Python env with bfabricPy; the job user's ~/.bfabricpy.yml and
-## BFABRICPY_CONFIG_ENV select the B-Fabric instance and account.
-ENA_BFABRIC_PYTHON <- "/usr/local/ngseq/miniforge3/envs/gi_py3.12.8/bin/python"
+## Python with bfabricPy from the Dev/Python module loaded by the SUSHI app; the job
+## user's ~/.bfabricpy.yml and BFABRICPY_CONFIG_ENV select the B-Fabric instance and account.
+ENA_BFABRIC_PYTHON <- "python3"
 
 ## Register the downloaded files in B-Fabric as short-term storage (application 372),
 ## so they are deleted automatically after a while. Runs before the files are copied
@@ -80,7 +80,7 @@ ENA_BFABRIC_PYTHON <- "/usr/local/ngseq/miniforge3/envs/gi_py3.12.8/bin/python"
   )
   tryCatch(
     {
-      if (!nzchar(script) || !file.exists(ENA_BFABRIC_PYTHON)) {
+      if (!nzchar(script) || !nzchar(Sys.which(ENA_BFABRIC_PYTHON))) {
         stop("missing ", if (nzchar(script)) ENA_BFABRIC_PYTHON else "register_bfabric_storage.py")
       }
       ezSystem(cmd)
