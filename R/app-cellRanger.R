@@ -756,7 +756,7 @@ getCellRangerGEXReference <- function(param) {
   }
 
   cmd <- paste(
-    "cellranger mkref",
+    cellRangerBuildRefCommand(param$CellRangerVersion, "gex"),
     "--memgb",
     param$ram,
     "--localmem",
@@ -827,7 +827,7 @@ getCellRangerVDJReference <- function(param) {
   job <- ezJobStart("10X CellRanger build")
 
   cmd <- paste(
-    "cellranger mkvdjref",
+    cellRangerBuildRefCommand(param$CellRangerVersion, "vdj"),
     paste0("--genome=", basename(refDir)),
     paste0("--fasta=", param$ezRef@refFastaFile),
     paste0("--genes=", param$ezRef@refFeatureFile)

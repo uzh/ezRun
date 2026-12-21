@@ -18,8 +18,10 @@ ezMethodCellRangerMulti <- function(input = NA, output = NA, param = NA) {
 
   cellRangerFolder <- str_sub(sampleName, 1, 45) %>% str_c("-cellRanger")
   #3. Build command
+  # CellRanger 11 removed `cellranger multi` ("cellranger multi is obsolete.
+  # Use: cellranger count"); `count --config <csv>` takes the same config CSV.
   cmd <- paste(
-    "cellranger multi",
+    cellRangerMultiSubcommand(param$CellRangerVersion),
     paste0("--id=", cellRangerFolder),
     paste0("--localmem=", param$ram),
     paste0("--localcores=", param$cores),
@@ -989,4 +991,46 @@ maxFastqReadLength <- function(fastqFile, n = 1000) {
   on.exit(close(con))
   lines <- readLines(con, n = 4 * n)
   max(nchar(lines[seq(2, length(lines), by = 4)]))
+}
+
+##' @title Major version of a Cell Ranger module string
+##' @param crVersion the module string, e.g. "Aligner/CellRanger/11.0.0".
+##' @return the major version as a number, NA when it cannot be parsed
+##'   (NULL, empty, or an app that does not set CellRangerVersion).
+cellRangerMajorVersion <- function(crVersion) {
+  if (length(crVersion) != 1 || is.na(crVersion)) {
+    return(NA_real_)
+  }
+  suppressWarnings(as.numeric(
+    str_extract(as.character(crVersion), "(?<=/)[0-9]+(?=\\.)")
+  ))
+}
+
+##' @title Cell Ranger subcommand that runs a multi config CSV
+##' @description CellRanger 11 removed `cellranger multi` and runs the same
+##'   config CSV through `cellranger count --config` (`--csv` is an alias).
+##' @param crVersion the module string, e.g. "Aligner/CellRanger/11.0.0".
+##' @return "cellranger count" for major version >= 11, else "cellranger multi".
+cellRangerMultiSubcommand <- function(crVersion) {
+  if (isTRUE(cellRangerMajorVersion(crVersion) >= 11)) {
+    "cellranger count"
+  } else {
+    "cellranger multi"
+  }
+}
+
+##' @title Cell Ranger command that builds a reference
+##' @description CellRanger 11 replaced `mkref` and `mkvdjref` by
+##'   `buildref gex` and `buildref vdj` (same --genome/--fasta/--genes flags);
+##'   the old names are deprecated in 11.0.0 and will be removed.
+##' @param crVersion the module string, e.g. "Aligner/CellRanger/11.0.0".
+##' @param type "gex" or "vdj".
+##' @return the command, without arguments.
+cellRangerBuildRefCommand <- function(crVersion, type = c("gex", "vdj")) {
+  type <- match.arg(type)
+  if (isTRUE(cellRangerMajorVersion(crVersion) >= 11)) {
+    paste("cellranger buildref", type)
+  } else {
+    c(gex = "cellranger mkref", vdj = "cellranger mkvdjref")[[type]]
+  }
 }
