@@ -932,13 +932,15 @@ ezGetGoByLevels = function(onto, levels, goSlim = NULL) {
 ##' @param goStrings a character vector containing the GO strings
 ##' @param listNames an optional character vector naming the list elements.
 ##' @template roxygen-template
+##' @details The annotation files separate the GO IDs with "; " or with ";"; both are supported.
+##' An ID that is repeated within a string is returned once.
 ##' @return Returns the GO strings as a list.
 ##' @examples
 ##' goStrings = c("GO 1;GO 2;GO 3", "GO 4")
 ##' listNames = letters[1:2]
 ##' goStringsToList(goStrings, listNames)
 goStringsToList = function(goStrings, listNames = NULL) {
-  x = strsplit(goStrings, "; ")
+  x = lapply(strsplit(goStrings, "; ?"), unique) ## support both separators "; " and ";"
   names(x) = listNames
   #  x = lapply(x, function(x){ifelse(x == "", character(0), x)})
   ## "" after strsplit is character(0)
