@@ -17,6 +17,10 @@ Returns the GO strings as a list.
 \description{
 Parses GO strings to a list.
 }
+\details{
+The annotation files separate the GO IDs with "; " or with ";"; both are supported.
+An ID that is repeated within a string is returned once.
+}
 \examples{
 goStrings = c("GO 1;GO 2;GO 3", "GO 4")
 listNames = letters[1:2]

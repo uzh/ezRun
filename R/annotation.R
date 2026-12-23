@@ -383,7 +383,7 @@ aggregateGoAnnotation = function(
   geneAnno = data.frame(row.names = na.omit(unique(genes)))
   mergeGo = function(x) {
     ezCollapse(
-      strsplit(x, "; "),
+      strsplit(x, "; ?"), ## support both separators "; " and ";"
       na.rm = TRUE,
       empty.rm = TRUE,
       uniqueOnly = TRUE
